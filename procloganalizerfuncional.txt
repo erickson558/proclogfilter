@@ -1,0 +1,328 @@
+<?php
+session_start();
+error_reporting(E_ALL & ~E_NOTICE);
+ini_set("display_errors", 1);
+ini_set("memory_limit", "512M");
+ini_set("max_execution_time", 300); // hasta 5 minutos
+
+function extraerReplyTo($xml) {
+    if (preg_match('/<(?:\w+:)?ReplyTo[^>]*>\s*<(?:\w+:)?Address[^>]*>(.*?)<\/(?:\w+:)?Address>/', $xml, $match)) {
+        return trim($match[1]);
+    }
+    return '';
+}
+
+$filas_resultado = array();
+$total_encontrados = 0;
+$nombre_archivo_generado = '';
+$progresoArchivo = 'progreso_' . session_id() . '.txt';
+$columnas_salida = array('TransactionId','Instance','Operation','Status','User','Protocol','Target','StartTime','ExecuteTime','ResponseCode','FullRequest','FullResponse','ReplyTo_URL');
+
+function actualizarProgreso($porcentaje) {
+    global $progresoArchivo;
+    file_put_contents($progresoArchivo, $porcentaje);
+}
+
+function abrirArchivo($tmpName, &$isGz) {
+    $ext = pathinfo($_FILES['archivo']['name'], PATHINFO_EXTENSION);
+    if (strtolower($ext) == 'gz') {
+        $isGz = true;
+        return gzopen($tmpName, 'r');
+    } else {
+        $isGz = false;
+        return fopen($tmpName, 'r');
+    }
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['archivo'])) {
+    // 🔥 Mantener solo los 3 archivos fallidos más recientes
+    $archivos_csv = glob("fallidos_*.csv");
+    usort($archivos_csv, function($a, $b) {
+        return filemtime($b) - filemtime($a); // Más recientes primero
+    });
+
+    if (count($archivos_csv) > 3) {
+        $a_borrar = array_slice($archivos_csv, 3);
+        foreach ($a_borrar as $archivo) {
+            unlink($archivo);
+        }
+    }
+
+    // 🔥 También eliminar progreso viejos
+    foreach (glob("progreso_*.txt") as $archivo) {
+        if (filemtime($archivo) < time() - 3600) {
+            unlink($archivo);
+        }
+    }
+
+    $tmpName = $_FILES['archivo']['tmp_name'];
+    $isGz = false;
+    $handle = abrirArchivo($tmpName, $isGz);
+
+    if ($handle) {
+        $nombre_archivo_generado = 'fallidos_' . date('Ymd_His') . '.csv';
+        $fp = fopen($nombre_archivo_generado, 'w');
+        fputcsv($fp, $columnas_salida);
+
+        $indices = array();
+        $linea_actual = 0;
+
+        while (($campos = fgetcsv($handle, 0, ',', '"')) !== false) {
+            $linea_actual++;
+
+            if (empty($indices)) {
+                foreach ($columnas_salida as $col) {
+                    $indices[$col] = array_search($col, $campos);
+                }
+                continue;
+            }
+
+            if (!isset($campos[$indices['Status']])) continue;
+            $status = trim($campos[$indices['Status']]);
+            if ($status !== 'FAILED') continue;
+
+            $fullRequest = isset($campos[$indices['FullRequest']]) ? $campos[$indices['FullRequest']] : '';
+            $reply = extraerReplyTo($fullRequest);
+            if ($reply == '') continue;
+
+            $salida = array();
+            foreach ($columnas_salida as $col) {
+                $salida[] = ($col == 'ReplyTo_URL') ? $reply : (isset($campos[$indices[$col]]) ? $campos[$indices[$col]] : '');
+            }
+
+            fputcsv($fp, $salida);
+            $filas_resultado[] = $salida;
+            $total_encontrados++;
+
+            if ($linea_actual % 500 == 0) {
+                $progreso = min(99, round(log($linea_actual + 1) * 10)); // simulación progresiva
+                actualizarProgreso($progreso);
+            }
+        }
+
+        $isGz ? gzclose($handle) : fclose($handle);
+        fclose($fp);
+        if (file_exists($progresoArchivo)) unlink($progresoArchivo);
+    }
+
+    header('Content-Type: application/json');
+    echo json_encode(array(
+        'total' => $total_encontrados,
+        'archivo' => $nombre_archivo_generado,
+        'columnas' => $columnas_salida,
+        'datos' => $filas_resultado
+    ));
+    exit;
+}
+?>
+
+
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <title>🌑 Analizador CSV y GZ (Modo Oscuro + Filtros)</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.datatables.net/1.13.6/css/dataTables.bootstrap5.min.css" rel="stylesheet">
+    <style>
+        body {
+            background-color: #121212;
+            color: #e0e0e0;
+            font-family: 'Segoe UI', sans-serif;
+            padding: 30px;
+            text-align: center;
+        }
+        h2 {
+            font-weight: 700;
+            margin-bottom: 20px;
+            color: #90caf9;
+            text-shadow: 0 0 5px #0d47a1;
+        }
+        .btn-primary {
+            background: linear-gradient(to right, #1e88e5, #42a5f5);
+            border: none;
+            font-weight: bold;
+            box-shadow: 0 4px 15px rgba(66,165,245,0.5);
+        }
+        .btn-primary:hover {
+            transform: scale(1.05);
+        }
+        .btn-success {
+            background: linear-gradient(to right, #43a047, #66bb6a);
+            border: none;
+        }
+        .progress {
+            height: 25px;
+            margin-top: 20px;
+            background-color: #263238;
+        }
+        .progress-bar {
+            background: linear-gradient(to right, #00c853, #64dd17);
+        }
+        .form-control {
+            background-color: #1e1e1e;
+            border: 1px solid #424242;
+            color: #e0e0e0;
+        }
+        table.dataTable {
+            color: #e0e0e0;
+            background-color: #1e1e1e;
+            text-align: center;
+        }
+        table.dataTable thead {
+            background-color: #263238;
+        }
+        th, td {
+            text-align: center !important;
+        }
+        .hidden {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container text-center">
+    <h2>🌑 Analizador de archivos Proclog para Endpoints fallidos .csv.gz</h2>
+
+    <form id="formulario" enctype="multipart/form-data" class="d-flex flex-column align-items-center">
+        <input type="file" name="archivo" class="form-control w-50 mb-3" required>
+        <button type="submit" class="btn btn-primary">🚀 Analizar Archivo</button>
+    </form>
+
+    <div class="progress hidden w-75 mx-auto" id="barraProgreso">
+        <div class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar"
+             style="width: 0%">0%
+        </div>
+    </div>
+
+    <div id="resultados" class="hidden mt-4">
+        <p id="mensajeTotal"></p>
+        <a id="linkDescarga" class="btn btn-success mb-3" download>⬇️ Descargar CSV generado</a>
+        <div class="table-responsive">
+            <table id="tabla" class="table table-bordered table-hover table-striped">
+                <thead>
+                    <tr id="encabezado"></tr>
+                    <tr id="filtros"></tr>
+                </thead>
+                <tbody id="cuerpo"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script src="https://code.jquery.com/jquery-3.7.0.min.js"></script>
+<script src="https://cdn.datatables.net/1.13.6/js/jquery.dataTables.min.js"></script>
+<script src="https://cdn.datatables.net/1.13.6/js/dataTables.bootstrap5.min.js"></script>
+<script>
+var intervaloProgreso;
+let datosOriginales = [];
+
+function iniciarProgreso() {
+    $('#barraProgreso').removeClass('hidden');
+    $('.progress-bar').css('width', '0%').text('0%');
+    intervaloProgreso = setInterval(() => {
+        fetch('progreso_' + '<?php echo session_id(); ?>' + '.txt')
+            .then(res => res.text())
+            .then(data => {
+                let p = parseInt(data);
+				if (!isNaN(p)) {
+					$('.progress-bar').css('width', p + '%').text(p + '%');
+				}
+
+            });
+    }, 500);
+}
+
+function detenerProgreso() {
+    clearInterval(intervaloProgreso);
+    $('.progress-bar').css('width', '100%').text('Completado');
+}
+
+function filtrarDinamico() {
+    const filtros = [];
+    $('#filtros input').each(function() {
+        filtros.push($(this).val().toLowerCase());
+    });
+
+    const datosFiltrados = datosOriginales.filter(fila => {
+        return fila.every((col, i) => filtros[i] === '' || col.toLowerCase().includes(filtros[i]));
+    });
+
+    const filasHTML = datosFiltrados.map(row =>
+        '<tr>' + row.map(col => `<td onclick="copiar(this)">${col}</td>`).join('') + '</tr>'
+    ).join('');
+    $('#cuerpo').html(filasHTML);
+}
+
+document.getElementById('formulario').onsubmit = function(e) {
+    e.preventDefault();
+    var formData = new FormData(this);
+    $('#resultados').addClass('hidden');
+    iniciarProgreso();
+
+    fetch('', { method: 'POST', body: formData })
+        .then(resp => resp.json())
+        .then(data => {
+            detenerProgreso();
+
+            if (data.total > 0) {
+                $('#resultados').removeClass('hidden');
+                $('#mensajeTotal').text('✅ Análisis completado. Entradas encontradas: ' + data.total);
+                $('#linkDescarga').attr('href', data.archivo);
+
+                datosOriginales = data.datos;
+
+                $('#encabezado').html(data.columnas.map(col => `<th>${col}</th>`).join(''));
+                $('#filtros').html(data.columnas.map((col, i) =>
+                    `<th><input type="text" placeholder="🔎 ${col}" data-index="${i}" class="form-control form-control-sm" /></th>`
+                ).join(''));
+
+                $('#filtros input').on('keyup', filtrarDinamico);
+                filtrarDinamico();
+            } else {
+                alert('⚠️ No se encontraron resultados con Status=FAILED y ReplyTo válido.');
+            }
+        });
+};
+
+function copiar(td) {
+    var sel = window.getSelection();
+    var range = document.createRange();
+    range.selectNodeContents(td);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.execCommand("copy");
+    td.classList.add('copy-highlight');
+    setTimeout(() => td.classList.remove('copy-highlight'), 500);
+}
+</script>
+<?php
+// Mostrar enlaces a los 3 archivos fallidos más recientes
+$ultimos_archivos = array_slice(
+    array_filter(glob("fallidos_*.csv"), "is_file"),
+    0, 3
+);
+usort($ultimos_archivos, function($a, $b) {
+    return filemtime($b) - filemtime($a);
+});
+?>
+
+<div class="container mt-4">
+    <h5 class="text-info">📂 Últimos archivos generados</h5>
+    <ul class="list-group list-group-flush bg-dark">
+        <?php foreach ($ultimos_archivos as $f): ?>
+            <li class="list-group-item bg-dark text-light">
+                <a href="<?php echo htmlspecialchars($f); ?>" class="text-decoration-none text-success" download>
+                    <?php echo htmlspecialchars($f); ?>
+                </a>
+            </li>
+        <?php endforeach; ?>
+    </ul>
+</div>
+
+</body>
+</html>
+

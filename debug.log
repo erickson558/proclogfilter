@@ -1,0 +1,2 @@
+Encabezados detectados:
+LogType(v1.1), RootLogId, SubLogId, TransactionId, Instance, Operation, Status, User, Hostname, Protocol, Target, StartTime, ExecuteTime, ResponseCode, FullRequest, FullResponse, ReplayLogId

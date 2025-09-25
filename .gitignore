@@ -1,0 +1,23 @@
+# --- GitHelper default ---
+config.json
+log.txt
+config_autogit.json
+config_autogit.json.tmp
+.cfg_*.tmp
+*.tmp
+log_autogit.txt
+autogit.exe
+*.pyc
+__pycache__/
+.venv/
+venv/
+node_modules/
+.DS_Store
+Thumbs.db
+uploads/1753314831_proclog_2025-07-23_08.00.00.755_1.csv.gz
+uploads/1753327528_proclog_2025-07-23_08.00.00.755_1.csv.gz
+uploads/1753330857_proclog_2025-07-23_08.00.00.755_1.csv.gz
+uploads/1753371465_proclog_2025-07-23_08.00.00.755_1.csv.gz
+uploads/1755727788_proclog_2025-08-15_08.00.00.011_1.csv.gz
+uploads/1756416754_proclog_2025-08-28_15.00.00.632_1.csv.gz
+uploads/cache_1753313497.json
